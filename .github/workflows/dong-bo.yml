@@ -1,0 +1,76 @@
+# Đồng bộ dữ liệu cho ThangsBot, mỗi ngày một lần (và khi bấm "Run workflow").
+# Chép từ kho của nhóm gốc OpenMausBot sang kho này:
+#   1. model-manifest/model-manifest.json  (danh sách mô hình AI)
+#   2. teams-library/                      (kho Bản mẫu: catalog.json, teams/ ...)
+#   3. Bộ trình duyệt cho Windows vào mục Releases (kiểm mã SHA256 trước khi đăng)
+# Chỉ tải file công khai về; không gửi gì của bạn đi đâu.
+name: Dong bo du lieu
+
+on:
+  schedule:
+    - cron: "17 1 * * *"   # 08:17 giờ Việt Nam mỗi ngày
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dong-bo
+  cancel-in-progress: false
+
+jobs:
+  dong-bo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UPSTREAM_MANIFEST: https://raw.githubusercontent.com/milind-soni/OpenMausBot/main/server/model-manifest/model-manifest.json
+      UPSTREAM_TEAMS: https://codeload.github.com/milind-soni/openmausbot-teams/tar.gz/refs/heads/main
+      ENGINE_TAG: browser-engine-v0.36.0-omb.1
+      ENGINE_FILE: agent-browser-win32-x64-0.36.0-omb.1.exe
+      ENGINE_URL: https://github.com/milind-soni/OpenMausBot/releases/download/browser-engine-v0.36.0-omb.1/agent-browser-win32-x64-0.36.0-omb.1.exe
+      ENGINE_SHA256: 33bee834f6a6072ec8688b0914726e0262874d758f69f27e8baf7eaac6b5ed15
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 1. Danh sách mô hình AI
+        run: |
+          mkdir -p model-manifest
+          curl -fsSL --retry 3 "$UPSTREAM_MANIFEST" -o /tmp/model-manifest.json
+          # Chỉ nhận khi đúng là JSON, để một trang lỗi không lọt vào app.
+          python3 -c "import json,sys; json.load(open('/tmp/model-manifest.json'))"
+          mv /tmp/model-manifest.json model-manifest/model-manifest.json
+
+      - name: 2. Kho Bản mẫu
+        run: |
+          rm -rf /tmp/teams && mkdir -p /tmp/teams
+          curl -fsSL --retry 3 "$UPSTREAM_TEAMS" | tar -xz -C /tmp/teams --strip-components=1
+          python3 -c "import json; json.load(open('/tmp/teams/catalog.json'))"
+          rm -rf /tmp/teams/.github
+          mkdir -p teams-library
+          rsync -a --delete /tmp/teams/ teams-library/
+
+      - name: 3. Bộ trình duyệt cho Windows (chỉ làm lần đầu)
+        run: |
+          if gh release view "$ENGINE_TAG" >/dev/null 2>&1; then
+            echo "Đã có bản $ENGINE_TAG, bỏ qua."
+            exit 0
+          fi
+          curl -fsSL --retry 3 "$ENGINE_URL" -o "$ENGINE_FILE"
+          echo "$ENGINE_SHA256  $ENGINE_FILE" | sha256sum -c -
+          gh release create "$ENGINE_TAG" "$ENGINE_FILE" \
+            --title "Bộ trình duyệt cho bot (Windows) $ENGINE_TAG" \
+            --notes "Bản chép nguyên vẹn từ OpenMausBot, SHA256 $ENGINE_SHA256."
+          rm -f "$ENGINE_FILE"
+
+      - name: Lưu thay đổi (nếu có)
+        run: |
+          git config user.name "thangsbot-dong-bo"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A model-manifest teams-library
+          if git diff --cached --quiet; then
+            echo "Không có gì mới."
+          else
+            git commit -m "Đồng bộ ngày $(date -u +%Y-%m-%d)"
+            git push
+          fi
